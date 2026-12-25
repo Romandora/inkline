@@ -1,0 +1,25 @@
+[package]
+name = "inkline-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The inkline command line: library, reading, search, notes and the MCP server"
+
+[[bin]]
+name = "inkline"
+path = "src/main.rs"
+
+[dependencies]
+inkline-core.workspace = true
+inkline-ops.workspace = true
+inkline-mcp.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+inkline-core = { workspace = true, features = ["testutil"] }
+
+[lints]
+workspace = true

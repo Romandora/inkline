@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Frontend dependencies and build output
+node_modules/
+apps/desktop/ui/dist/
+apps/desktop/ui/.vite/
+
+# Tauri generated schemas
+apps/desktop/src-tauri/gen/schemas/
+
+# Local runtime databases and logs
+*.db
+*.db-wal
+*.db-shm
+*.log
+npm-debug.log*
+
+# Sample / personal EPUB files (tests generate synthetic EPUBs in memory)
+*.epub
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

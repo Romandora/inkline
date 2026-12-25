@@ -1,0 +1,28 @@
+[package]
+name = "inkline-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Inkline core: EPUB 2/3 parsing, ZIP guard, path normalization, XHTML/SVG/CSS sanitizing and text extraction"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+sha2.workspace = true
+roxmltree.workspace = true
+scraper.workspace = true
+html5ever.workspace = true
+ego-tree.workspace = true
+cssparser.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[features]
+# Compiles `inkline_core::testutil`, the in-memory EPUB builder, into the library so that the
+# tests of other crates can use it. Never enabled for a production build.
+testutil = []
+
+[lints]
+workspace = true

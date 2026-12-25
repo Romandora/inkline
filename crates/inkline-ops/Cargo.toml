@@ -1,0 +1,21 @@
+[package]
+name = "inkline-ops"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Inkline use cases: the InklineApp facade over inkline-core and inkline-store"
+
+[dependencies]
+inkline-core.workspace = true
+inkline-store.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+inkline-core = { workspace = true, features = ["testutil"] }
+
+[lints]
+workspace = true
