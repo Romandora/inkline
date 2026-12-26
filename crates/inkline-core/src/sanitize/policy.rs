@@ -390,7 +390,9 @@ fn filter_attr(ns: Ns, element: &str, name: &str, raw: &str) -> Option<Kept> {
     match ns {
         Ns::Html => match name {
             "style" => Some(Kept::plain(name, css::sanitize_css(raw))),
-            "class" | "id" | "title" | "lang" | "xml:lang" | "dir" | "role" => plain(),
+            "class" | "id" | "title" | "lang" | "xml:lang" | "dir" | "role" | "epub:type" => {
+                plain()
+            }
             _ if HTML_LEGACY_ATTRS.contains(&name) => plain(),
             _ if is_data_or_aria(name) => plain(),
             _ => html_element_attr(element, name).then(|| Kept::plain(name, raw.to_owned())),

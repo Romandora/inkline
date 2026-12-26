@@ -63,10 +63,8 @@ export const ipc = {
   saveSettings: (settings: ReaderSettings) => call<void>('cmd_save_settings', { settings }),
   getWorkspaceTabs: () => call<WorkspaceTabsState>('cmd_get_workspace_tabs'),
   saveWorkspaceTabs: (state: WorkspaceTabsState) => call<void>('cmd_save_workspace_tabs', { state }),
-  // The cover as its bytes; `null` when the book has none.
-  readCover: (bookId: string) =>
-    call<{ mime_type: string; data: number[] } | null>('cmd_read_book_cover', { bookId }),
   exportNotesTo: (bookId: string, path: string) =>
     call<string>('cmd_export_annotations_markdown_to', { bookId, path }),
+  protocolOrigin: () => call<string>('cmd_protocol_origin'),
   takeLaunchFiles: () => call<string[]>('cmd_take_launch_files'),
 };

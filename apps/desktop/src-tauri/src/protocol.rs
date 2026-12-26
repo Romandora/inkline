@@ -23,6 +23,15 @@ pub(crate) const SCHEME: &str = "inkline";
 /// How long a picture or a font is kept: it does not change while the book is open.
 const ASSET_CACHE: &str = "private, max-age=3600";
 
+/// How long a book cover is kept: covers are content-addressed by the book's SHA-256 `book_id`.
+const COVER_CACHE: &str = "private, max-age=86400";
+
+/// Which protocol endpoint a request targets.
+enum Target {
+    BookAsset { book_id: String, path: String },
+    Cover { book_id: String },
+}
+
 /// Answers one request. Nothing in the answer says more than the UI needs to know.
 pub(crate) fn respond(state: &AppState, webview: &str, uri: &str) -> Response<Vec<u8>> {
     match serve(state, webview, uri) {
@@ -49,53 +58,72 @@ fn serve(state: &AppState, webview: &str, uri: &str) -> Result<Response<Vec<u8>>
             text: "only the main window loads books",
         });
     }
-    let Some((book_id, path)) = address(uri) else {
+    let Some(target) = address(uri) else {
         return Err(bad());
     };
-    let Some(book) = state.session(&book_id) else {
-        return Err(missing());
-    };
-    let in_spine = book
-        .spine
-        .iter()
-        .position(|item| item.href.eq_ignore_ascii_case(&path));
+    match target {
+        Target::Cover { book_id } => {
+            let cover = state.app.read_book_cover(&book_id).map_err(|error| {
+                let status = status_of(&error);
+                Refusal {
+                    status,
+                    text: match status {
+                        StatusCode::NOT_FOUND => "no such resource",
+                        StatusCode::BAD_REQUEST => "bad address",
+                        _ => "the resource could not be read",
+                    },
+                }
+            })?;
+            let Some(asset) = cover else {
+                return Err(missing());
+            };
+            cover_response(asset, &state.frame_ancestors)
+        }
+        Target::BookAsset { book_id, path } => {
+            let Some(book) = state.session(&book_id) else {
+                return Err(missing());
+            };
+            let in_spine = book
+                .spine
+                .iter()
+                .position(|item| item.href.eq_ignore_ascii_case(&path));
 
-    let answer = match in_spine {
-        Some(index) => {
-            // A nonce per rendering: what was issued for one chapter never opens another.
-            let nonce = Uuid::new_v4().simple().to_string();
-            state
-                .app
-                .get_settings()
-                .and_then(|settings| {
+            let answer = match in_spine {
+                Some(index) => {
+                    // A nonce per rendering: what was issued for one chapter never opens another.
+                    let nonce = Uuid::new_v4().simple().to_string();
                     state
                         .app
-                        .render_chapter_html(&book_id, index, &settings, &nonce)
+                        .get_settings()
+                        .and_then(|settings| {
+                            state
+                                .app
+                                .render_chapter_html(&book_id, index, &settings, &nonce)
+                        })
+                        .map(|html| chapter_response(html, &nonce, &state.frame_ancestors))
+                }
+                None => state
+                    .app
+                    .read_book_asset_canonical(&book_id, &path)
+                    .map(|asset| resource_response(asset, &state.frame_ancestors)),
+            };
+            answer
+                .map_err(|error| Refusal {
+                    status: status_of(&error),
+                    text: match status_of(&error) {
+                        StatusCode::NOT_FOUND => "no such resource",
+                        StatusCode::BAD_REQUEST => "bad address",
+                        _ => "the resource could not be read",
+                    },
                 })
-                .map(|html| chapter_response(html, &nonce, &state.frame_ancestors))
+                .and_then(|response| response)
         }
-        None => state
-            .app
-            .read_book_asset_canonical(&book_id, &path)
-            .map(|asset| resource_response(asset, &state.frame_ancestors)),
-    };
-    answer
-        .map_err(|error| Refusal {
-            status: status_of(&error),
-            text: match status_of(&error) {
-                StatusCode::NOT_FOUND => "no such resource",
-                StatusCode::BAD_REQUEST => "bad address",
-                _ => "the resource could not be read",
-            },
-        })
-        .and_then(|response| response)
+    }
 }
 
-/// The book and the archive path a request names, or `None` when it names neither: the
-/// scheme and host have to be the protocol's own, the id a full book id, and the path —
-/// percent-decoded, `..` resolved from the archive root, exactly as a link in the book would
-/// be — may not climb out of the book.
-fn address(uri: &str) -> Option<(String, String)> {
+/// The endpoint, book and archive path a request names, or `None` when it is invalid: the
+/// scheme and host have to be the protocol's own and the id a full 64-char SHA-256 book id.
+fn address(uri: &str) -> Option<Target> {
     let url = Url::parse(uri).ok()?;
     // The protocol's own two faces: `http://inkline.localhost` under WebView2, `inkline://localhost`
     // everywhere else.
@@ -107,6 +135,12 @@ fn address(uri: &str) -> Option<(String, String)> {
         return None;
     }
     let path = url.path();
+    if let Some(id) = path.strip_prefix("/cover/") {
+        let id = BookId::parse(id).ok()?;
+        return Some(Target::Cover {
+            book_id: id.to_string(),
+        });
+    }
     let (id, rest) = path.strip_prefix("/book/")?.split_once('/')?;
     let id = BookId::parse(id).ok()?;
     let path = normalize_epub_path("", rest.strip_prefix("raw/")?)
@@ -115,7 +149,10 @@ fn address(uri: &str) -> Option<(String, String)> {
     if path.is_empty() {
         return None;
     }
-    Some((id.to_string(), path))
+    Some(Target::BookAsset {
+        book_id: id.to_string(),
+        path,
+    })
 }
 
 fn status_of(error: &InklineError) -> StatusCode {
@@ -186,19 +223,35 @@ fn resource_response(asset: AssetPayload, framed_by: &str) -> Result<Response<Ve
         StatusCode::OK,
         &[
             ("Content-Type", content_type),
-            (
-                "Content-Security-Policy",
-                format!(
-                    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; \
-                     font-src 'self' data:; media-src 'self'; frame-ancestors {ancestors}; \
-                     base-uri 'none'; form-action 'none'; object-src 'none'; sandbox",
-                    ancestors = ancestors(framed_by),
-                ),
-            ),
+            ("Content-Security-Policy", sandbox_policy(framed_by)),
             ("X-Content-Type-Options", "nosniff".to_owned()),
             ("Cache-Control", ASSET_CACHE.to_owned()),
         ],
         asset.data,
+    )
+}
+
+/// A book cover served for the library grid: sanitized if SVG, sandboxed, and cached by
+/// content-addressed `book_id`.
+fn cover_response(asset: AssetPayload, framed_by: &str) -> Result<Response<Vec<u8>>, Refusal> {
+    response(
+        StatusCode::OK,
+        &[
+            ("Content-Type", asset.mime_type),
+            ("Content-Security-Policy", sandbox_policy(framed_by)),
+            ("X-Content-Type-Options", "nosniff".to_owned()),
+            ("Cache-Control", COVER_CACHE.to_owned()),
+        ],
+        asset.data,
+    )
+}
+
+fn sandbox_policy(framed_by: &str) -> String {
+    format!(
+        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; \
+         font-src 'self' data:; media-src 'self'; frame-ancestors {ancestors}; \
+         base-uri 'none'; form-action 'none'; object-src 'none'; sandbox",
+        ancestors = ancestors(framed_by),
     )
 }
 

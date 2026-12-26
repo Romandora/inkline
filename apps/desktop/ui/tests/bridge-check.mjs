@@ -432,6 +432,182 @@ async function checkHostMessages(window, bridge, name) {
   }
   bridge.clearMarks();
 }
+
+function checkV2Features(window, bridge, expected, name) {
+  const doc = window.document;
+  const chars = Array.from(expected);
+  if (chars.length < 6) return;
+
+  // V2-01: transient search highlight across nodes, Unicode scalar length, text invariant,
+  // no annotation-click on click, and automatic cleanup before renderAnnotations / on click.
+  const hitNeedle = 'inline text';
+  const hitPos = expected.indexOf(hitNeedle);
+  const useStart = hitPos >= 0 ? Array.from(expected.slice(0, hitPos)).length : 2;
+  const useLen = hitPos >= 0 ? Array.from(hitNeedle).length : 3;
+  const beforeLen = bridge.sent.length;
+  post(window, {
+    channel: CHANNEL,
+    type: 'host:jump-to',
+    charOffset: useStart,
+    highlightLength: useLen,
+  });
+  if (bridge.transientCount() < 1) {
+    throw new Check(`${name}: host:jump-to with highlightLength created no transient span`);
+  }
+  const hitSpans = Array.from(doc.querySelectorAll('span.inkline-search-hit[data-inkline-transient="1"]'));
+  if (hitSpans.length === 0) throw new Check(`${name}: missing .inkline-search-hit transient span`);
+  if (hitSpans.some((el) => el.matches('mark.inkline-hl'))) {
+    throw new Check(`${name}: transient highlight used mark.inkline-hl`);
+  }
+  if (hitPos >= 0) {
+    const joined = hitSpans.map((el) => el.textContent).join('');
+    if (joined !== hitNeedle) {
+      throw new Check(`${name}: transient spans wrapped ${JSON.stringify(joined)}, expected ${JSON.stringify(hitNeedle)}`);
+    }
+  }
+  if (bridge.text() !== expected) {
+    throw new Check(`${name}: transient highlight altered bridge.text()`);
+  }
+  // Clicking a transient highlight must NOT trigger bridge:annotation-click, and clears it.
+  const beforeClick = bridge.sent.length;
+  hitSpans[0].dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const clickMsgs = bridge.sent.slice(beforeClick).filter((m) => m.type === 'bridge:annotation-click');
+  if (clickMsgs.length !== 0) {
+    throw new Check(`${name}: clicking transient highlight emitted bridge:annotation-click`);
+  }
+  if (bridge.transientCount() !== 0) {
+    throw new Check(`${name}: clicking document did not clear transient highlight`);
+  }
+  if (bridge.text() !== expected) {
+    throw new Check(`${name}: clearing transient highlight via click altered bridge.text()`);
+  }
+
+  // renderAnnotations must also clear any active transient span without leaving debris.
+  post(window, { channel: CHANNEL, type: 'host:jump-to', charOffset: useStart, highlightLength: useLen });
+  if (bridge.transientCount() < 1) throw new Check(`${name}: second jump-to did not highlight`);
+  post(window, { channel: CHANNEL, type: 'host:render-annotations', annotations: [] });
+  if (bridge.transientCount() !== 0) {
+    throw new Check(`${name}: renderAnnotations did not clear transient spans`);
+  }
+  if (bridge.text() !== expected) {
+    throw new Check(`${name}: renderAnnotations after transient highlight altered bridge.text()`);
+  }
+
+  // Out-of-range highlightLength (0, -1, 257) must be ignored without creating spans.
+  for (const badLen of [0, -1, 257]) {
+    post(window, { channel: CHANNEL, type: 'host:jump-to', charOffset: useStart, highlightLength: badLen });
+    if (bridge.transientCount() !== 0) {
+      throw new Check(`${name}: invalid highlightLength ${badLen} created transient spans`);
+    }
+  }
+
+  // V2-03: Alt+ArrowLeft and Alt+ArrowRight forward bridge:shortcut with alt: true.
+  for (const key of ['ArrowLeft', 'ArrowRight']) {
+    const ev = new window.KeyboardEvent('keydown', { key, altKey: true, cancelable: true });
+    doc.dispatchEvent(ev);
+    if (!ev.defaultPrevented) throw new Check(`${name}: Alt+${key} did not preventDefault`);
+    const lastMsg = bridge.sent[bridge.sent.length - 1];
+    if (!lastMsg || lastMsg.type !== 'bridge:shortcut' || lastMsg.key !== key || lastMsg.alt !== true) {
+      throw new Check(`${name}: Alt+${key} sent ${JSON.stringify(lastMsg)}`);
+    }
+  }
+
+  // Chapter-specific V2-02 (image click vs linked image) & V2-03 (footnote preview vs plain anchor).
+  const standaloneImg = doc.getElementById('standalone-img');
+  const linkedImg = doc.getElementById('linked-img');
+  const ref1 = doc.getElementById('ref1');
+  const ref2 = doc.getElementById('ref2');
+  const secLink = doc.getElementById('sec-link');
+  if (standaloneImg && linkedImg && ref1 && ref2 && secLink) {
+    const beforeImg = bridge.sent.length;
+    standaloneImg.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const imgMsgs = bridge.sent.slice(beforeImg);
+    if (imgMsgs.length !== 1 || imgMsgs[0].type !== 'bridge:image-click') {
+      throw new Check(`${name}: standalone img click sent ${JSON.stringify(imgMsgs)}`);
+    }
+    if (!imgMsgs[0].src.includes('OEBPS/Images/fig.png') || imgMsgs[0].alt !== 'Figure 1') {
+      throw new Check(`${name}: bridge:image-click payload wrong: ${JSON.stringify(imgMsgs[0])}`);
+    }
+
+    // Linked <img> must still trigger bridge:navigate-internal, NOT bridge:image-click.
+    const beforeLinkedImg = bridge.sent.length;
+    linkedImg.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const linkedMsgs = bridge.sent.slice(beforeLinkedImg);
+    if (linkedMsgs.length !== 1 || linkedMsgs[0].type !== 'bridge:navigate-internal') {
+      throw new Check(`${name}: linked img click sent ${JSON.stringify(linkedMsgs)}`);
+    }
+
+    // Footnote click emits bridge:footnote-preview with collapsed plain text.
+    const beforeFn1 = bridge.sent.length;
+    ref1.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const fn1Msgs = bridge.sent.slice(beforeFn1);
+    if (fn1Msgs.length !== 1 || fn1Msgs[0].type !== 'bridge:footnote-preview') {
+      throw new Check(`${name}: fn1 click sent ${JSON.stringify(fn1Msgs)}`);
+    }
+    if (fn1Msgs[0].text !== 'First footnote with extra spaces.') {
+      throw new Check(`${name}: fn1 text wrong: ${JSON.stringify(fn1Msgs[0].text)}`);
+    }
+
+    // Long footnote (> 1200 Unicode scalars) is truncated to 1200 + '…'.
+    const beforeFn2 = bridge.sent.length;
+    ref2.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const fn2Msgs = bridge.sent.slice(beforeFn2);
+    if (fn2Msgs.length !== 1 || fn2Msgs[0].type !== 'bridge:footnote-preview') {
+      throw new Check(`${name}: fn2 click sent ${JSON.stringify(fn2Msgs)}`);
+    }
+    const fn2Chars = Array.from(fn2Msgs[0].text);
+    if (fn2Chars.length !== 1201 || !fn2Msgs[0].text.endsWith('…')) {
+      throw new Check(`${name}: fn2 truncation wrong (len=${fn2Chars.length})`);
+    }
+
+    // Ordinary same-chapter anchor still emits bridge:navigate-internal (not footnote-preview).
+    const beforeSec = bridge.sent.length;
+    secLink.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+    const secMsgs = bridge.sent.slice(beforeSec);
+    if (secMsgs.length !== 1 || secMsgs[0].type !== 'bridge:navigate-internal') {
+      throw new Check(`${name}: ordinary anchor sent ${JSON.stringify(secMsgs)}`);
+    }
+
+    // V2-R3: Standard EPUB 3 epub:type="noteref" -> epub:type="footnote" (non-fn* id, no role)
+    // survives sanitize_xhtml and triggers bridge:footnote-preview.
+    const ref3 = doc.getElementById('ref3');
+    const explain1 = doc.getElementById('explain1');
+    if (ref3 && explain1) {
+      if (ref3.getAttribute('epub:type') !== 'noteref') {
+        throw new Check(`${name}: sanitize_xhtml stripped epub:type="noteref" from #ref3`);
+      }
+      if (explain1.getAttribute('epub:type') !== 'footnote') {
+        throw new Check(`${name}: sanitize_xhtml stripped epub:type="footnote" from #explain1`);
+      }
+      const beforeFn3 = bridge.sent.length;
+      ref3.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+      const fn3Msgs = bridge.sent.slice(beforeFn3);
+      if (fn3Msgs.length !== 1 || fn3Msgs[0].type !== 'bridge:footnote-preview') {
+        throw new Check(`${name}: epub:type noteref click sent ${JSON.stringify(fn3Msgs)}`);
+      }
+      if (fn3Msgs[0].text !== 'EPUB 3 semantic footnote.') {
+        throw new Check(`${name}: epub:type footnote text wrong: ${JSON.stringify(fn3Msgs[0].text)}`);
+      }
+    }
+  }
+
+  // V2-R2: clicking blank document area and pressing Escape both emit bridge:dismiss.
+  const beforeBlank = bridge.sent.length;
+  doc.body.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+  const blankMsgs = bridge.sent.slice(beforeBlank).filter((m) => m.type === 'bridge:dismiss');
+  if (blankMsgs.length !== 1) {
+    throw new Check(`${name}: clicking blank area did not emit bridge:dismiss: ${JSON.stringify(bridge.sent.slice(beforeBlank))}`);
+  }
+  const beforeEsc = bridge.sent.length;
+  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  const escMsgs = bridge.sent.slice(beforeEsc).filter((m) => m.type === 'bridge:dismiss');
+  if (escMsgs.length !== 1) {
+    throw new Check(`${name}: pressing Escape did not emit bridge:dismiss: ${JSON.stringify(bridge.sent.slice(beforeEsc))}`);
+  }
+
+  void beforeLen;
+}
+
 function checkMessages(bridge, name) {
   const ready = bridge.sent.filter((message) => message.type === 'bridge:ready');
   const progress = bridge.sent.filter((message) => message.type === 'bridge:progress');
@@ -460,6 +636,7 @@ async function checkChapter(dir, name) {
   await checkSelection(window, bridge, expected, name);
   await checkAnnotations(window, bridge, expected, name);
   await checkHostMessages(window, bridge, name);
+  checkV2Features(window, bridge, expected, name);
   checkMessages(bridge, name);
   window.close();
 }

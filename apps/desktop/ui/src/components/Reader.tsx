@@ -14,9 +14,45 @@ import {
 } from '../bridge';
 import type { Annotation, HighlightColor, ReaderSettings, SpineEntry } from '../types';
 
-export type Jump = { charOffset: number } | { fragment: string } | { scrollRatio: number };
+export type Jump =
+  | { charOffset: number; highlightLength?: number }
+  | { fragment: string }
+  | { scrollRatio: number };
 
 export type Selection = BridgeSelection;
+
+const SAFE_BITMAP_DATA_RE = /^data:image\/(png|jpeg|jpg|gif|webp|avif);base64,/i;
+
+/// Validates an image URL from the chapter frame before displaying it in the lightbox:
+/// permits only this book's own `/raw/` protocol assets or safe bitmap data URLs.
+export function isAllowedLightboxSrc(
+  src: string,
+  protocolOrigin: string,
+  bookId: string,
+): boolean {
+  if (!src || /[\u0000-\u001f\u007f]/.test(src)) return false;
+  if (SAFE_BITMAP_DATA_RE.test(src)) return true;
+  if (!protocolOrigin || !bookId) return false;
+  try {
+    const parsed = new URL(src);
+    const expected = new URL(protocolOrigin);
+    if (
+      parsed.protocol !== expected.protocol ||
+      parsed.host !== expected.host ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.search !== ''
+    ) {
+      return false;
+    }
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    if (decodedPath.includes('\\') || decodedPath.split('/').includes('..')) return false;
+    const prefix = `/book/${bookId.toLowerCase()}/raw/`;
+    return decodedPath.toLowerCase().startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
 
 interface ReaderProps {
   tab: {
@@ -129,6 +165,22 @@ export function Reader({
     color: HighlightColor;
     note: string;
   } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    src: string;
+    alt: string;
+    scale: number;
+    tx: number;
+    ty: number;
+  } | null>(null);
+  const [footnote, setFootnote] = useState<{
+    label: string;
+    text: string;
+    href: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const lightboxRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ startX: number; startY: number; origTx: number; origTy: number } | null>(null);
 
   // Chapter src changes ONLY when switching chapter (never on live settings/annotations edits).
   const src = useMemo(() => {
@@ -137,13 +189,35 @@ export function Reader({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [protocolOrigin, tab.bookId, tab.spineIndex, spineEntry?.href]);
 
-  // Reset ready flag whenever a new chapter starts loading.
+  // Reset ready flag and transient overlays whenever a new chapter starts loading.
   useEffect(() => {
     readyRef.current = false;
     setSelection(null);
     setDraftingNote(false);
     setActiveAnnotation(null);
+    setFootnote(null);
+    setLightbox(null);
   }, [src]);
+
+  const lightboxOpen = lightbox !== null;
+
+  useEffect(() => {
+    if (lightboxOpen) {
+      lightboxRef.current?.focus();
+    }
+  }, [lightboxOpen]);
+
+  // Close footnote preview when Escape is pressed while host window or popover holds focus.
+  useEffect(() => {
+    if (!footnote) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setFootnote(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [footnote]);
 
   // Expose keyboard page turn to the shell.
   useEffect(() => {
@@ -203,6 +277,7 @@ export function Reader({
         }
         case 'bridge:selection': {
           setActiveAnnotation(null);
+          setFootnote(null);
           setDraftingNote(false);
           setDraftText('');
           setSelection(event);
@@ -219,6 +294,7 @@ export function Reader({
           const frameRect = frame.getBoundingClientRect();
           const pos = placeNearRect(event.rect, frameRect, 288, 220);
           setSelection(null);
+          setFootnote(null);
           setDraftingNote(false);
           setActiveAnnotation({
             item: found,
@@ -229,21 +305,56 @@ export function Reader({
           });
           break;
         }
+        case 'bridge:dismiss': {
+          setFootnote(null);
+          setActiveAnnotation(null);
+          break;
+        }
+        case 'bridge:image-click': {
+          if (!isAllowedLightboxSrc(event.src, protocolOrigin, state.bookId)) break;
+          setSelection(null);
+          setActiveAnnotation(null);
+          setFootnote(null);
+          setLightbox({ src: event.src, alt: event.alt, scale: 1, tx: 0, ty: 0 });
+          break;
+        }
+        case 'bridge:footnote-preview': {
+          const frameRect = frame.getBoundingClientRect();
+          const pos = placeNearRect(event.rect, frameRect, 320, 180);
+          setSelection(null);
+          setActiveAnnotation(null);
+          setFootnote({
+            label: event.label,
+            text: event.text,
+            href: event.href,
+            left: pos.left,
+            top: pos.top,
+          });
+          break;
+        }
         case 'bridge:navigate-internal': {
+          setFootnote(null);
           state.onNavigateInternal(event.href);
           break;
         }
         case 'bridge:navigate-external': {
+          setFootnote(null);
           void navigator.clipboard?.writeText(event.url).catch(() => undefined);
           state.onExternal(event.url);
           break;
         }
         case 'bridge:chapter-edge': {
+          setFootnote(null);
           state.onChapterEdge(event.direction);
           break;
         }
         case 'bridge:shortcut': {
-          const action = shortcutFromKey(event.key, event.ctrl || event.meta, event.shift);
+          const action = shortcutFromKey(
+            event.key,
+            event.ctrl || event.meta,
+            event.shift,
+            Boolean(event.alt),
+          );
           if (action) state.onShortcut(action);
           break;
         }
@@ -286,7 +397,12 @@ export function Reader({
   const barPos = selection ? placeNearRect(selection.rect, frameRect, barWidth, barHeight) : null;
 
   return (
-    <div className="reader">
+    <div
+      className="reader"
+      onMouseDown={() => {
+        if (footnote) setFootnote(null);
+      }}
+    >
       {src ? (
         <iframe
           ref={frameRef}
@@ -462,6 +578,177 @@ export function Reader({
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {footnote && (
+        <div
+          className="footnote-popover"
+          style={{ left: `${footnote.left}px`, top: `${footnote.top}px` }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              setFootnote(null);
+            }
+          }}
+        >
+          <div className="footnote-text">{footnote.text}</div>
+          <div className="popover-row">
+            <button type="button" className="inline-btn" onClick={() => setFootnote(null)}>
+              关闭
+            </button>
+            <button
+              type="button"
+              className="inline-btn primary"
+              onClick={() => {
+                const targetHref = footnote.href;
+                setFootnote(null);
+                onNavigateInternal(targetHref);
+              }}
+            >
+              跳转原文 →
+            </button>
+          </div>
+        </div>
+      )}
+
+      {lightbox && (
+        <div
+          ref={lightboxRef}
+          className="lightbox-overlay"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.alt || '图片预览'}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setLightbox(null);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              setLightbox(null);
+            } else if (event.key === '+' || event.key === '=') {
+              event.preventDefault();
+              setLightbox((cur) =>
+                cur ? { ...cur, scale: Math.min(4, Number((cur.scale + 0.25).toFixed(2))) } : null,
+              );
+            } else if (event.key === '-') {
+              event.preventDefault();
+              setLightbox((cur) => {
+                if (!cur) return null;
+                const next = Math.max(0.5, Number((cur.scale - 0.25).toFixed(2)));
+                return { ...cur, scale: next, tx: next <= 1 ? 0 : cur.tx, ty: next <= 1 ? 0 : cur.ty };
+              });
+            }
+          }}
+          onWheel={(event) => {
+            event.preventDefault();
+            const delta = event.deltaY < 0 ? 0.2 : -0.2;
+            setLightbox((cur) => {
+              if (!cur) return null;
+              const next = Math.max(0.5, Math.min(4, Number((cur.scale + delta).toFixed(2))));
+              return {
+                ...cur,
+                scale: next,
+                tx: next <= 1 ? 0 : cur.tx,
+                ty: next <= 1 ? 0 : cur.ty,
+              };
+            });
+          }}
+          onMouseMove={(event) => {
+            if (!dragRef.current) return;
+            const dx = event.clientX - dragRef.current.startX;
+            const dy = event.clientY - dragRef.current.startY;
+            const origTx = dragRef.current.origTx;
+            const origTy = dragRef.current.origTy;
+            setLightbox((cur) => (cur ? { ...cur, tx: origTx + dx, ty: origTy + dy } : null));
+          }}
+          onMouseUp={() => {
+            dragRef.current = null;
+          }}
+          onMouseLeave={() => {
+            dragRef.current = null;
+          }}
+        >
+          <div
+            className="lightbox-toolbar"
+            onClick={(event) => event.stopPropagation()}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="lightbox-btn"
+              title="缩小 (-)"
+              onClick={() =>
+                setLightbox((cur) => {
+                  if (!cur) return null;
+                  const next = Math.max(0.5, Number((cur.scale - 0.25).toFixed(2)));
+                  return { ...cur, scale: next, tx: next <= 1 ? 0 : cur.tx, ty: next <= 1 ? 0 : cur.ty };
+                })
+              }
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="lightbox-zoom-label"
+              title="重置缩放"
+              onClick={() => setLightbox((cur) => (cur ? { ...cur, scale: 1, tx: 0, ty: 0 } : null))}
+            >
+              {Math.round(lightbox.scale * 100)}%
+            </button>
+            <button
+              type="button"
+              className="lightbox-btn"
+              title="放大 (+)"
+              onClick={() =>
+                setLightbox((cur) =>
+                  cur ? { ...cur, scale: Math.min(4, Number((cur.scale + 0.25).toFixed(2))) } : null,
+                )
+              }
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="lightbox-btn"
+              title="关闭 (Esc)"
+              onClick={() => setLightbox(null)}
+            >
+              ×
+            </button>
+          </div>
+          <img
+            className={`lightbox-img${lightbox.scale > 1 ? ' draggable' : ''}`}
+            src={lightbox.src}
+            alt={lightbox.alt}
+            draggable={false}
+            style={{
+              transform: `translate(${lightbox.tx}px, ${lightbox.ty}px) scale(${lightbox.scale})`,
+            }}
+            onMouseDown={(event) => {
+              if (lightbox.scale <= 1 || event.button !== 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              dragRef.current = {
+                startX: event.clientX,
+                startY: event.clientY,
+                origTx: lightbox.tx,
+                origTy: lightbox.ty,
+              };
+            }}
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => {
+              event.stopPropagation();
+              setLightbox((cur) => {
+                if (!cur) return null;
+                const next = cur.scale > 1 ? 1 : 2;
+                return { ...cur, scale: next, tx: 0, ty: 0 };
+              });
+            }}
+          />
         </div>
       )}
     </div>

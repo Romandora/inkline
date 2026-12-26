@@ -1086,3 +1086,98 @@ select:focus-visible {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--text-muted);
 }
+
+/* ── Footnote preview popover (V2-03) ─────────────────────────────────────────────── */
+
+.footnote-popover {
+  position: fixed;
+  z-index: 52;
+  width: 320px;
+  max-width: calc(100vw - 24px);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  box-shadow: var(--shadow-popover);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.footnote-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ── Image lightbox (V2-02) ───────────────────────────────────────────────────────── */
+
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(8, 9, 12, 0.88);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+  outline: none;
+}
+
+.lightbox-toolbar {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 62;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(20, 22, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.lightbox-btn,
+.lightbox-zoom-label {
+  height: 26px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: #e4e6eb;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-btn:hover,
+.lightbox-zoom-label:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.lightbox-img {
+  max-width: 90vw;
+  max-height: 86vh;
+  object-fit: contain;
+  border-radius: 3px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.6);
+  transform-origin: center center;
+  transition: transform 80ms ease-out;
+}
+
+.lightbox-img.draggable {
+  cursor: grab;
+}
+
+.lightbox-img.draggable:active {
+  cursor: grabbing;
+}

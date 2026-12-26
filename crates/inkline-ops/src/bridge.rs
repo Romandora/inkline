@@ -59,6 +59,12 @@ pub const BRIDGE_SCRIPT: &str = r#"
     '.inkline-hl-green{--inkline-hl:rgba(76,175,125,.34)}',
     '.inkline-hl-rose{--inkline-hl:rgba(239,106,143,.34)}',
     '.inkline-hl-slate{--inkline-hl:rgba(142,147,158,.38)}',
+    '.inkline-search-hit{color:inherit;background:rgba(91,141,239,.36);border-radius:2px;',
+    'padding:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone;',
+    'animation:inkline-hit-pulse 650ms ease-out 1}',
+    '@keyframes inkline-hit-pulse{0%{background:rgba(91,141,239,.62)}100%{background:rgba(91,141,239,.36)}}',
+    'img{cursor:zoom-in}',
+    'a[href] img{cursor:pointer}',
     'html.inkline-paged{overflow:hidden!important;height:100%!important}',
     'html.inkline-paged body{height:100%!important;max-width:none!important;',
     'margin-top:0!important;margin-right:0!important;margin-bottom:0!important;',
@@ -353,7 +359,10 @@ pub const BRIDGE_SCRIPT: &str = r#"
       while (mark.firstChild) mark.parentNode.insertBefore(mark.firstChild, mark);
       mark.parentNode.removeChild(mark);
     }
-    if (marks.length > 0) doc.body.normalize();
+    if (marks.length > 0) {
+      doc.body.normalize();
+      buildIndex();
+    }
   }
 
   // Whether a text node of a range may be wrapped. Text inside a stylesheet, a title or the
@@ -373,10 +382,10 @@ pub const BRIDGE_SCRIPT: &str = r#"
     return false;
   }
 
-  // Every Text node from one point to another goes into a mark of its own, so that a range
-  // across paragraphs or inline elements leaves the tree intact — never surroundContents.
+  // Every Text node from one point to another goes into a wrapper element of its own, so that
+  // a range across paragraphs or inline elements leaves the tree intact — never surroundContents.
   // Both points are on text, and every node between them is whole by now.
-  function wrapSpan(from, to, annotation) {
+  function wrapSpan(from, to, makeWrapper) {
     var walker = doc.createTreeWalker(body, 4 /* NodeFilter.SHOW_TEXT */);
     // The walk starts at the node the range starts in, which is the first candidate itself.
     walker.currentNode = from.node;
@@ -387,10 +396,27 @@ pub const BRIDGE_SCRIPT: &str = r#"
       var startsIn = node === from.node ? from.offset === 0 : !(node.compareDocumentPosition(from.node) & 4 /* Node.DOCUMENT_POSITION_FOLLOWING */);
       var endsIn = node !== to.node || to.offset === node.data.length;
       if (!startsIn || !endsIn || node.data.length === 0 || !wrappable(node, body)) continue;
-      var mark = makeMark(annotation);
-      node.replaceWith(mark);
-      mark.appendChild(node);
+      var wrapper = makeWrapper();
+      node.replaceWith(wrapper);
+      wrapper.appendChild(node);
     }
+  }
+
+  function splitByCuts(cuts) {
+    var pieces = new Map();
+    cuts.forEach(function (offsets, node) {
+      var made = [];
+      var length = node.data.length;
+      // From the end backwards, so that the cuts still to come stay where they were.
+      offsets.sort(function (a, b) { return b - a; });
+      for (var k = 0; k < offsets.length; k++) {
+        var right = node.splitText(offsets[k]);
+        made.push({ node: right, from: offsets[k], to: k === 0 ? length : offsets[k - 1] });
+      }
+      made.reverse();
+      pieces.set(node, [{ node: node, from: 0, to: offsets[offsets.length - 1] }].concat(made));
+    });
+    return pieces;
   }
 
   // A cut that makes a difference: the two ends of a node are pieces of their own already.
@@ -417,17 +443,65 @@ pub const BRIDGE_SCRIPT: &str = r#"
     return { node: edge.node, offset: atStart ? edge.node.data.length : 0 };
   }
 
+  var transientTimer = 0;
+
+  function makeTransientSpan() {
+    var span = doc.createElement('span');
+    span.className = 'inkline-search-hit';
+    span.setAttribute('data-inkline-transient', '1');
+    return span;
+  }
+
+  function clearTransient() {
+    if (transientTimer) {
+      window.clearTimeout(transientTimer);
+      transientTimer = 0;
+    }
+    var spans = doc.querySelectorAll('span[data-inkline-transient="1"]');
+    if (spans.length === 0) return;
+    for (var i = 0; i < spans.length; i++) {
+      var span = spans[i];
+      while (span.firstChild) span.parentNode.insertBefore(span.firstChild, span);
+      span.parentNode.removeChild(span);
+    }
+    if (body) body.normalize();
+    buildIndex();
+  }
+
+  // Temporarily highlights a search match across text nodes without affecting permanent marks
+  // or changing a single character of the normalized chapter text.
+  function highlightTransient(start, length) {
+    clearTransient();
+    var validLength = typeof length === 'number' && isFinite(length) && Math.floor(length) === length && length >= 1 && length <= 256;
+    if (!validLength || !isOffset(start) || chars.length === 0 || start >= chars.length) return;
+    var end = Math.min(chars.length, start + length);
+    if (end <= start) return;
+    var from = pointBefore(start);
+    var to = pointAfter(end);
+    var cuts = new Map();
+    addCut(cuts, from.node, from.offset);
+    addCut(cuts, to.node, to.offset);
+    var pieces = splitByCuts(cuts);
+    wrapSpan(
+      pointOnPieces(pieces, from.node, from.offset, true),
+      pointOnPieces(pieces, to.node, to.offset, false),
+      makeTransientSpan
+    );
+    buildIndex();
+    transientTimer = window.setTimeout(clearTransient, 2600);
+  }
+
   // Every annotation is cut out before anything is wrapped. All the Text nodes are split at
   // every boundary first, so that each piece is a whole node by the time it goes into its
   // mark: nothing depends on how an engine carries a live range across a split or a move.
   function renderAnnotations(list) {
+    clearTransient();
     clearMarks();
     buildIndex();
     if (!Array.isArray(list) || list.length === 0) return;
     // Where every annotation starts and ends, and where that has a Text node be cut.
     var spans = [];
     var cuts = new Map();       // Text node -> the offsets to cut it at
-    var pieces = new Map();     // Text node -> what it was cut into, in order
     for (var i = 0; i < list.length; i++) {
       var at = locate(list[i]);
       if (!at) continue;
@@ -437,24 +511,13 @@ pub const BRIDGE_SCRIPT: &str = r#"
       addCut(cuts, from.node, from.offset);
       addCut(cuts, to.node, to.offset);
     }
-    cuts.forEach(function (offsets, node) {
-      var made = [];
-      var length = node.data.length;
-      // From the end backwards, so that the cuts still to come stay where they were.
-      offsets.sort(function (a, b) { return b - a; });
-      for (var k = 0; k < offsets.length; k++) {
-        var right = node.splitText(offsets[k]);
-        made.push({ node: right, from: offsets[k], to: k === 0 ? length : offsets[k - 1] });
-      }
-      made.reverse();
-      pieces.set(node, [{ node: node, from: 0, to: offsets[offsets.length - 1] }].concat(made));
-    });
+    var pieces = splitByCuts(cuts);
     for (i = 0; i < spans.length; i++) {
       var span = spans[i];
       wrapSpan(
         pointOnPieces(pieces, span.from.node, span.from.offset, true),
         pointOnPieces(pieces, span.to.node, span.to.offset, false),
-        span.annotation
+        (function (ann) { return function () { return makeMark(ann); }; })(span.annotation)
       );
     }
     // The pieces are new nodes: the addresses are built again against them.
@@ -545,7 +608,7 @@ pub const BRIDGE_SCRIPT: &str = r#"
     scheduleProgress();
   }
 
-  function goToFragment(fragment) {
+  function findFragmentTarget(fragment) {
     var id = fragment;
     try {
       id = decodeURIComponent(fragment);
@@ -561,6 +624,11 @@ pub const BRIDGE_SCRIPT: &str = r#"
         target = null;
       }
     }
+    return target;
+  }
+
+  function goToFragment(fragment) {
+    var target = findFragmentTarget(fragment);
     if (!target) return;
     if (paged) {
       goToPage(Math.floor(columnOfPoint(target.getBoundingClientRect().left)));
@@ -751,9 +819,15 @@ pub const BRIDGE_SCRIPT: &str = r#"
   }
 
   function jumpTo(data) {
-    if (typeof data.charOffset === 'number') goToOffset(data.charOffset);
-    else if (typeof data.fragment === 'string' && data.fragment) goToFragment(data.fragment);
-    else if (typeof data.scrollRatio === 'number' && isFinite(data.scrollRatio)) {
+    clearTransient();
+    if (typeof data.charOffset === 'number') {
+      if (typeof data.highlightLength === 'number') {
+        highlightTransient(Math.round(data.charOffset), data.highlightLength);
+      }
+      goToOffset(data.charOffset);
+    } else if (typeof data.fragment === 'string' && data.fragment) {
+      goToFragment(data.fragment);
+    } else if (typeof data.scrollRatio === 'number' && isFinite(data.scrollRatio)) {
       var ratio = Math.max(0, Math.min(1, data.scrollRatio));
       if (paged) goToPage(Math.round(ratio * (pages - 1)));
       else window.scrollTo(0, Math.round(ratio * (html.scrollHeight - html.clientHeight)));
@@ -799,9 +873,98 @@ pub const BRIDGE_SCRIPT: &str = r#"
     wheelTurnedAt = now;
   }
 
+  var FOOTNOTE_ID_RE = /^(fn|ftn|note|endnote|footnote|ref)[-_]?\d+/i;
+  var FOOTNOTE_CLASS_RE = /\b(footnote|noteref|endnote)\b/i;
+  var MAX_FOOTNOTE_CHARS = 1200;
+
+  function epubTypeTokens(el) {
+    if (!el || !el.getAttribute) return '';
+    return String(el.getAttribute('epub:type') || el.getAttribute('type') || '').toLowerCase();
+  }
+
+  function roleToken(el) {
+    if (!el || !el.getAttribute) return '';
+    return String(el.getAttribute('role') || '').toLowerCase();
+  }
+
+  function collapsePreviewText(raw) {
+    var out = '';
+    var pending = false;
+    for (var ch of String(raw || '')) {
+      var code = ch.charCodeAt(0);
+      if (ch.length === 1 && isSpace(code)) {
+        pending = out.length > 0;
+        continue;
+      }
+      if (pending) {
+        out += ' ';
+        pending = false;
+      }
+      out += ch;
+    }
+    if (!out) return '';
+    var scalars = Array.from(out);
+    return scalars.length > MAX_FOOTNOTE_CHARS
+      ? scalars.slice(0, MAX_FOOTNOTE_CHARS).join('') + '…'
+      : out;
+  }
+
+  // Recognizes a same-chapter footnote link and extracts its plain text preview (up to 1200
+  // Unicode scalars). Returns null for cross-chapter links or ordinary anchors.
+  function extractFootnotePreview(link) {
+    var rawHref = link.getAttribute('href') || link.href || '';
+    if (!rawHref) return null;
+    var url;
+    try {
+      url = new window.URL(rawHref, window.location.href);
+    } catch (ignored) {
+      return null;
+    }
+    if (
+      url.origin !== window.location.origin ||
+      url.pathname !== window.location.pathname ||
+      !url.hash ||
+      url.hash.length <= 1
+    ) {
+      return null;
+    }
+    var fragment = url.hash.slice(1);
+    var decodedId = fragment;
+    try {
+      decodedId = decodeURIComponent(fragment);
+    } catch (ignored) {
+      decodedId = fragment;
+    }
+    var target = findFragmentTarget(fragment);
+    if (!target) return null;
+
+    var linkType = epubTypeTokens(link);
+    var linkRole = roleToken(link);
+    var linkClass = typeof link.className === 'string' ? link.className : '';
+    var targetType = epubTypeTokens(target);
+    var targetRole = roleToken(target);
+    var isFootnote =
+      linkType.indexOf('noteref') >= 0 ||
+      linkRole === 'doc-noteref' ||
+      FOOTNOTE_CLASS_RE.test(linkClass) ||
+      targetType.indexOf('footnote') >= 0 ||
+      targetType.indexOf('endnote') >= 0 ||
+      targetType.indexOf('rearnote') >= 0 ||
+      targetRole === 'doc-footnote' ||
+      targetRole === 'doc-endnote' ||
+      FOOTNOTE_ID_RE.test(decodedId);
+    if (!isFootnote) return null;
+
+    var text = collapsePreviewText(target.textContent);
+    if (!text) return null;
+    var label = collapsePreviewText(link.textContent);
+    return { label: label, text: text, href: link.href };
+  }
+
   function onClick(event) {
     var target = event.target;
     if (!target || !target.closest) return;
+    clearTransient();
     var mark = target.closest('mark.inkline-hl');
     if (mark) {
       post('bridge:annotation-click', {
@@ -811,17 +974,58 @@ pub const BRIDGE_SCRIPT: &str = r#"
       return;
     }
     var link = target.closest('a[href]');
-    if (!link) return;
-    // Where a link leads is the host's decision; this frame never navigates on its own.
-    event.preventDefault();
-    if (link.hasAttribute('data-inkline-external')) post('bridge:navigate-external', { url: link.href });
-    else post('bridge:navigate-internal', { href: link.href });
+    if (link) {
+      // Where a link leads is the host's decision; this frame never navigates on its own.
+      event.preventDefault();
+      if (link.hasAttribute('data-inkline-external')) {
+        post('bridge:navigate-external', { url: link.href });
+      } else {
+        var preview = extractFootnotePreview(link);
+        if (preview) {
+          post('bridge:footnote-preview', {
+            label: preview.label,
+            text: preview.text,
+            href: preview.href,
+            rect: rectOf(link.getBoundingClientRect())
+          });
+        } else {
+          post('bridge:navigate-internal', { href: link.href });
+        }
+      }
+      return;
+    }
+    var img = target.closest('img');
+    if (img) {
+      var src = img.currentSrc || img.src || '';
+      if (src) {
+        event.preventDefault();
+        post('bridge:image-click', { src: src, alt: img.alt || '' });
+      }
+      return;
+    }
+    post('bridge:dismiss', {});
   }
 
   function onKeyDown(event) {
-    if (event.defaultPrevented || event.altKey) return;
+    if (event.defaultPrevented) return;
     var control = event.ctrlKey || event.metaKey;
     var key = event.key;
+    if (!control && event.altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+      event.preventDefault();
+      post('bridge:shortcut', {
+        key: key,
+        ctrl: false,
+        meta: false,
+        shift: !!event.shiftKey,
+        alt: true
+      });
+      return;
+    }
+    if (event.altKey) return;
+    if (key === 'Escape') {
+      post('bridge:dismiss', {});
+      return;
+    }
     var lower = String(key || '').toLowerCase();
     if (
       key === 'F11' ||
@@ -835,7 +1039,8 @@ pub const BRIDGE_SCRIPT: &str = r#"
         key: key,
         ctrl: !!event.ctrlKey,
         meta: !!event.metaKey,
-        shift: !!event.shiftKey
+        shift: !!event.shiftKey,
+        alt: false
       });
       return;
     }
@@ -885,7 +1090,9 @@ pub const BRIDGE_SCRIPT: &str = r#"
       locate: locate,
       renderAnnotations: renderAnnotations,
       clearMarks: clearMarks,
+      clearTransient: clearTransient,
       markCount: function () { return doc.querySelectorAll('mark.inkline-hl').length; },
+      transientCount: function () { return doc.querySelectorAll('span[data-inkline-transient="1"]').length; },
       sent: outbox
     };
   }

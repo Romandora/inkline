@@ -7,6 +7,8 @@ interface StatusBarProps {
   onLibrary: () => void;
   onPrevChapter?: () => void;
   onNextChapter?: () => void;
+  onNavBack?: () => void;
+  onNavForward?: () => void;
 }
 
 export function StatusBar({
@@ -14,6 +16,8 @@ export function StatusBar({
   tab,
   onPrevChapter,
   onNextChapter,
+  onNavBack,
+  onNavForward,
 }: StatusBarProps) {
   if (!showingReader || !tab) {
     return (
@@ -49,6 +53,23 @@ export function StatusBar({
       </div>
       <div className="status-right">
         <div className="status-nav">
+          <button
+            type="button"
+            disabled={tab.historyBack.length === 0}
+            onClick={onNavBack}
+            title="后退 (Alt+←)"
+          >
+            ←
+          </button>
+          <button
+            type="button"
+            disabled={tab.historyForward.length === 0}
+            onClick={onNavForward}
+            title="前进 (Alt+→)"
+          >
+            →
+          </button>
+          <span className="status-sep">·</span>
           <button type="button" disabled={!canPrev} onClick={onPrevChapter} title="上一章">
             上一章
           </button>

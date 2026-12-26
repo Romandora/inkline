@@ -87,7 +87,7 @@ fn run(host: state::AppState, context: tauri::Context<tauri::Wry>) -> tauri::Res
             commands::cmd_save_settings,
             commands::cmd_get_workspace_tabs,
             commands::cmd_save_workspace_tabs,
-            commands::cmd_read_book_cover,
+            commands::cmd_protocol_origin,
             commands::cmd_export_annotations_markdown_to,
             commands::cmd_take_launch_files,
         ])

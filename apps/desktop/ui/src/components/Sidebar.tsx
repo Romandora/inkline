@@ -343,12 +343,25 @@ export function Sidebar({
             {query.trim() && !searching && hits.length === 0 ? (
               <div className="sidebar-empty">没有找到「{query.trim()}」。</div>
             ) : (
-              hits.map((hit, idx) => (
+              hits.map((hit, idx) => {
+                const queryLen = Array.from(query.trim()).length;
+                const highlightLength = Math.min(
+                  256,
+                  hit.highlight_end > hit.highlight_start
+                    ? hit.highlight_end - hit.highlight_start
+                    : queryLen,
+                );
+                return (
                 <button
                   key={`${hit.spine_index}-${hit.char_offset}-${idx}`}
                   type="button"
                   className="hit-item"
-                  onClick={() => onNavigate(hit.spine_index, { charOffset: hit.char_offset })}
+                  onClick={() =>
+                    onNavigate(hit.spine_index, {
+                      charOffset: hit.char_offset,
+                      ...(highlightLength > 0 ? { highlightLength } : {}),
+                    })
+                  }
                 >
                   <span className="hit-chapter">
                     {hit.chapter_title || chapterTitle(book, hit.spine_index)}
@@ -357,7 +370,8 @@ export function Sidebar({
                     <SnippetText hit={hit} />
                   </span>
                 </button>
-              ))
+                );
+              })
             )}
           </div>
         )}

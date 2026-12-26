@@ -4,6 +4,7 @@ import { ipc, messageOf } from '../ipc';
 import type { BookSummary } from '../types';
 
 interface LibraryProps {
+  protocolOrigin: string;
   refresh: number;
   onOpen: (bookId: string) => void;
   onImport: () => void;
@@ -11,36 +12,22 @@ interface LibraryProps {
   onError: (message: string) => void;
 }
 
-function Cover({ book }: { book: BookSummary }) {
-  const [url, setUrl] = useState<string | null>(null);
+function Cover({ book, protocolOrigin }: { book: BookSummary; protocolOrigin: string }) {
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    if (!book.has_cover) {
-      setUrl(null);
-      return;
-    }
-    let cancelled = false;
-    let created: string | null = null;
-    void ipc
-      .readCover(book.book_id)
-      .then((cover) => {
-        if (cancelled || !cover || cover.data.length === 0) return;
-        created = URL.createObjectURL(
-          new Blob([new Uint8Array(cover.data)], { type: cover.mime_type || 'application/octet-stream' }),
-        );
-        setUrl(created);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      if (created) URL.revokeObjectURL(created);
-    };
-  }, [book.book_id, book.has_cover]);
+    setFailed(false);
+  }, [book.book_id, protocolOrigin]);
 
-  if (url) {
+  if (book.has_cover && protocolOrigin && !failed) {
     return (
       <div className="book-cover">
-        <img src={url} alt={book.title} />
+        <img
+          src={`${protocolOrigin}/cover/${book.book_id}`}
+          alt={book.title}
+          loading="lazy"
+          onError={() => setFailed(true)}
+        />
       </div>
     );
   }
@@ -55,7 +42,7 @@ function Cover({ book }: { book: BookSummary }) {
   );
 }
 
-export function Library({ refresh, onOpen, onImport, onRemoved, onError }: LibraryProps) {
+export function Library({ protocolOrigin, refresh, onOpen, onImport, onRemoved, onError }: LibraryProps) {
   const [books, setBooks] = useState<BookSummary[]>([]);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -149,7 +136,7 @@ export function Library({ refresh, onOpen, onImport, onRemoved, onError }: Libra
                   setConfirmRemove(book.book_id);
                 }}
               >
-                <Cover book={book} />
+                <Cover book={book} protocolOrigin={protocolOrigin} />
                 <div className="book-meta">
                   <span className="book-title" title={book.title}>
                     {book.title}

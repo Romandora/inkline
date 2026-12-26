@@ -27,6 +27,12 @@ const BRIDGE_CHECK: &str = concat!(
     "/../../apps/desktop/ui/tests/bridge-check.mjs"
 );
 
+/// The host lightbox URL whitelist check (docs/06 V2-02 DoD).
+const LIGHTBOX_WHITELIST_CHECK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../apps/desktop/ui/tests/lightbox-whitelist.mjs"
+);
+
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
 /// Chapters that exercise every rule of the text contract at once: whitespace around and
@@ -95,6 +101,16 @@ const CHAPTERS: &[(&str, &str)] = &[
     (
         "hidden",
         "<p style=\"display:none\">invisible words</p><p>visible</p>",
+    ),
+    (
+        "interactive",
+        "<p>Click <a id=\"ref1\" href=\"#fn1\">[1]</a>, <a id=\"ref2\" href=\"#fn2\">[2]</a>, <a id=\"ref3\" epub:type=\"noteref\" href=\"#explain1\">[3]</a> or jump to <a id=\"sec-link\" href=\"#sec2\">section two</a>.</p>\
+         <p><img id=\"standalone-img\" src=\"../Images/fig.png\" alt=\"Figure 1\"/><a id=\"linked-img\" href=\"#sec2\"><img src=\"../Images/fig.png\" alt=\"Linked\"/></a></p>\
+         <h2 id=\"sec2\">Section Two</h2>\
+         <p>Cross-node emoji 😀🎉 and <em>inline text</em> here.</p>\
+         <aside id=\"fn1\"><p>First footnote   with\t<strong>extra spaces</strong>.</p></aside>\
+         <div id=\"fn2\"><p>{long_fn}</p></div>\
+         <aside epub:type=\"footnote\" id=\"explain1\"><p>EPUB 3 semantic footnote.</p></aside>",
     ),
 ];
 
@@ -212,7 +228,14 @@ fn in_a_real_dom_the_bridge_reads_what_inkline_core_reads() {
 
     let mut chapters: Vec<(String, String)> = CHAPTERS
         .iter()
-        .map(|(name, body)| ((*name).to_owned(), (*body).to_owned()))
+        .map(|(name, body)| {
+            let rendered = if *name == "interactive" {
+                body.replace("{long_fn}", &"脚注测试词".repeat(300))
+            } else {
+                (*body).to_owned()
+            };
+            ((*name).to_owned(), rendered)
+        })
         .collect();
     // Nesting as deep as the sanitizer lets a document get.
     chapters.push((
@@ -270,6 +293,18 @@ fn in_a_real_dom_the_bridge_reads_what_inkline_core_reads() {
         "the DOM check failed:\n{stdout}\n{stderr}"
     );
     eprintln!("{}", stdout.trim());
+
+    let wl_output = Command::new(node)
+        .arg(LIGHTBOX_WHITELIST_CHECK)
+        .output()
+        .unwrap();
+    let wl_stdout = String::from_utf8_lossy(&wl_output.stdout);
+    let wl_stderr = String::from_utf8_lossy(&wl_output.stderr);
+    assert!(
+        wl_output.status.success(),
+        "the lightbox whitelist check failed:\n{wl_stdout}\n{wl_stderr}"
+    );
+    eprintln!("{}", wl_stdout.trim());
 }
 
 /// Node and the ui's `jsdom`, or why the DOM check cannot run.

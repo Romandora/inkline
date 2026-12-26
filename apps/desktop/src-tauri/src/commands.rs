@@ -8,18 +8,10 @@ use inkline_ops::{
     InklineError, ReaderSettings, ReadingProgress, SearchHit, UpdateAnnotationInput,
     UpdateProgressInput, WorkspaceTabsState,
 };
-use serde::Serialize;
 use tauri::State;
 
 use crate::error::SerializableError;
 use crate::state::{AppState, BookOpenPayload};
-
-/// Cover image bytes and MIME type for the library grid (M4-07: preserves `image/svg+xml`).
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct CoverPayload {
-    pub(crate) mime_type: String,
-    pub(crate) data: Vec<u8>,
-}
 
 /// Hits at most in one book search, unless the UI asks for fewer.
 const SEARCH_LIMIT: usize = 50;
@@ -188,19 +180,12 @@ pub(crate) fn cmd_save_workspace_tabs(
     Ok(host.app.save_workspace_tabs(&state)?)
 }
 
-/// The cover of a book with its MIME type, for the library view; `None` when the book has
-/// none. (Not in the contract: the view has no other way to show one, and SVG covers need
-/// their `image/svg+xml` MIME type to render in WebView2.)
+/// Returns the platform-specific custom protocol origin (`http://inkline.localhost` on
+/// Windows WebView2, `inkline://localhost` on Unix) so the library view can load covers
+/// before any book is opened.
 #[tauri::command]
-pub(crate) fn cmd_read_book_cover(
-    book_id: String,
-    host: State<'_, AppState>,
-) -> Answer<Option<CoverPayload>> {
-    let cover = host.app.read_book_cover(&book_id)?;
-    Ok(cover.map(|asset| CoverPayload {
-        mime_type: asset.mime_type,
-        data: asset.data,
-    }))
+pub(crate) fn cmd_protocol_origin() -> &'static str {
+    crate::state::protocol_origin()
 }
 
 /// Writes the notes of a book to the file the reader picked in the save dialog. (Not in the

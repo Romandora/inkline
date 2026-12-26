@@ -49,16 +49,24 @@ export type ShortcutAction =
   | 'bookmark'
   | 'font-inc'
   | 'font-dec'
-  | 'fullscreen';
+  | 'fullscreen'
+  | 'nav-back'
+  | 'nav-forward';
 
 /// Maps a key press (from either the shell window or the chapter frame) to a global action.
 export function shortcutFromKey(
   key: string,
   ctrlOrMeta: boolean,
   shift: boolean,
+  alt = false,
 ): ShortcutAction | null {
   if (key === 'F11') return 'fullscreen';
-  if (!ctrlOrMeta) return null;
+  if (!ctrlOrMeta && alt) {
+    if (key === 'ArrowLeft') return 'nav-back';
+    if (key === 'ArrowRight') return 'nav-forward';
+    return null;
+  }
+  if (!ctrlOrMeta || alt) return null;
   const lower = key.toLowerCase();
   if (key === 'Tab') return shift ? 'prev-tab' : 'next-tab';
   if (lower === 'o') return 'open';
@@ -80,7 +88,10 @@ export type BridgeEvent =
   | { type: 'bridge:navigate-internal'; href: string }
   | { type: 'bridge:navigate-external'; url: string }
   | { type: 'bridge:chapter-edge'; direction: BridgeDirection }
-  | { type: 'bridge:shortcut'; key: string; ctrl: boolean; meta: boolean; shift: boolean };
+  | { type: 'bridge:shortcut'; key: string; ctrl: boolean; meta: boolean; shift: boolean; alt?: boolean }
+  | { type: 'bridge:image-click'; src: string; alt: string }
+  | { type: 'bridge:footnote-preview'; label: string; text: string; href: string; rect: Rect | null }
+  | { type: 'bridge:dismiss' };
 
 const EVENTS = new Set<BridgeEvent['type']>([
   'bridge:ready',
@@ -92,6 +103,9 @@ const EVENTS = new Set<BridgeEvent['type']>([
   'bridge:navigate-external',
   'bridge:chapter-edge',
   'bridge:shortcut',
+  'bridge:image-click',
+  'bridge:footnote-preview',
+  'bridge:dismiss',
 ]);
 
 /// The address of a chapter frame: the protocol's, with what the bridge needs to know about
@@ -146,7 +160,12 @@ export const tellFrame = {
   jumpTo: (
     frame: HTMLIFrameElement,
     origin: string,
-    target: { charOffset?: number; fragment?: string; scrollRatio?: number },
+    target: {
+      charOffset?: number;
+      highlightLength?: number;
+      fragment?: string;
+      scrollRatio?: number;
+    },
   ) => send(frame, origin, { type: 'host:jump-to', ...target }),
   turnPage: (frame: HTMLIFrameElement, origin: string, direction: BridgeDirection) =>
     send(frame, origin, { type: 'host:turn-page', direction }),

@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "inkline-core",
@@ -1749,7 +1749,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cssparser",
  "ego-tree",
@@ -1765,7 +1765,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inkline-core",
  "inkline-ops",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inkline-core",
  "inkline-ops",
@@ -1791,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-ops"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dirs 6.0.0",
  "inkline-core",
@@ -1804,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "inkline-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "inkline-core",
  "rusqlite",

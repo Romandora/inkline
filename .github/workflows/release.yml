@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build & Release (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/ui/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install UI dependencies
+        run: npm --prefix apps/desktop/ui ci
+
+      - name: Build UI
+        run: npm --prefix apps/desktop/ui run build
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build Tauri desktop installers & binary
+        working-directory: apps/desktop/src-tauri
+        shell: pwsh
+        run: ..\ui\node_modules\.bin\tauri build
+
+      - name: Build CLI release binary
+        run: cargo build -p inkline-cli --release
+
+      - name: Package release artifacts & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $outDir = "dist-release"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          $nsis = Get-ChildItem "target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS installer not found" }
+          Copy-Item $nsis.FullName "$outDir/Inkline-$tag-windows-x64-setup.exe"
+
+          $msi = Get-ChildItem "target/release/bundle/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "MSI installer not found" }
+          Copy-Item $msi.FullName "$outDir/Inkline-$tag-windows-x64.msi"
+
+          Copy-Item "target/release/inkline-desktop.exe" "$outDir/Inkline-$tag-windows-x64-portable.exe"
+          Copy-Item "target/release/inkline.exe" "$outDir/inkline-cli-$tag-windows-x64.exe"
+
+          $lines = Get-ChildItem "$outDir/*" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $lines | Set-Content -Path "$outDir/SHA256SUMS.txt" -Encoding UTF8
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist-release/Inkline-*-windows-x64-setup.exe
+            dist-release/Inkline-*-windows-x64.msi
+            dist-release/Inkline-*-windows-x64-portable.exe
+            dist-release/inkline-cli-*-windows-x64.exe
+            dist-release/SHA256SUMS.txt

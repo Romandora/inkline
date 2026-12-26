@@ -22,6 +22,14 @@ import type {
   TocEntry,
 } from './types';
 
+export interface HistoryPoint {
+  spineIndex: number;
+  charOffset: number;
+  scrollRatio: number;
+}
+
+const HISTORY_LIMIT = 50;
+
 // One open book. View state only: durable data lives in Rust/SQLite (ADR-06).
 export interface Tab {
   bookId: string;
@@ -34,6 +42,8 @@ export interface Tab {
   overallPercent: number;
   pending: Jump | null;
   restored: boolean;
+  historyBack: HistoryPoint[];
+  historyForward: HistoryPoint[];
 }
 
 export interface NoteEdits {
@@ -123,6 +133,8 @@ export default function App() {
         overallPercent: detail.progress.overall_percent,
         pending: where?.jump ?? null,
         restored: false,
+        historyBack: [],
+        historyForward: [],
       };
       setProtocolOrigin(payload.protocol_origin);
       setTabs((open) => {
@@ -197,37 +209,146 @@ export default function App() {
     [activeId],
   );
 
-  // ── Moving around ───────────────────────────────────────────────────────────────────
+  // ── Moving around & navigation history (V2-03) ─────────────────────────────────────
 
-  const goTo = useCallback((bookId: string, spineIndex: number, jump: Jump | null = null) => {
-    setActiveId(bookId);
-    setView('reader');
-    setTabs((open) =>
-      open.map((tab) => {
-        if (tab.bookId !== bookId || spineIndex < 0 || spineIndex >= tab.book.spine.length) {
-          return tab;
-        }
-        const nextJump: Jump | null = jump ?? (tab.spineIndex === spineIndex ? { charOffset: 0 } : null);
-        if (tab.spineIndex === spineIndex) {
+  const goTo = useCallback(
+    (
+      bookId: string,
+      spineIndex: number,
+      jump: Jump | null = null,
+      options?: { recordHistory?: boolean },
+    ) => {
+      const recordHistory = options?.recordHistory ?? true;
+      setActiveId(bookId);
+      setView('reader');
+      setTabs((open) =>
+        open.map((tab) => {
+          if (tab.bookId !== bookId || spineIndex < 0 || spineIndex >= tab.book.spine.length) {
+            return tab;
+          }
+          const sameChapter = tab.spineIndex === spineIndex;
+          const nextJump: Jump | null = jump ?? (sameChapter ? { charOffset: 0 } : null);
+
+          let historyBack = tab.historyBack;
+          let historyForward = tab.historyForward;
+          if (recordHistory) {
+            const current: HistoryPoint = {
+              spineIndex: tab.spineIndex,
+              charOffset: tab.charOffset,
+              scrollRatio: tab.scrollRatio,
+            };
+            let shouldPush = !sameChapter;
+            if (sameChapter) {
+              if (nextJump && 'charOffset' in nextJump) {
+                shouldPush = Math.abs(nextJump.charOffset - current.charOffset) >= 20;
+              } else if (nextJump && 'fragment' in nextJump) {
+                shouldPush = true;
+              } else if (nextJump && 'scrollRatio' in nextJump) {
+                shouldPush = Math.abs(nextJump.scrollRatio - current.scrollRatio) >= 0.02;
+              } else if (!nextJump) {
+                shouldPush = current.charOffset >= 20;
+              }
+            }
+            if (shouldPush) {
+              const appended = [...historyBack, current];
+              historyBack =
+                appended.length > HISTORY_LIMIT
+                  ? appended.slice(appended.length - HISTORY_LIMIT)
+                  : appended;
+              historyForward = [];
+            }
+          }
+
+          if (sameChapter) {
+            return {
+              ...tab,
+              pending: nextJump,
+              charOffset: nextJump && 'charOffset' in nextJump ? nextJump.charOffset : tab.charOffset,
+              historyBack,
+              historyForward,
+            };
+          }
           return {
             ...tab,
+            spineIndex,
+            page: 0,
+            pages: 1,
+            scrollRatio: 0,
             pending: nextJump,
-            charOffset: nextJump && 'charOffset' in nextJump ? nextJump.charOffset : tab.charOffset,
+            restored: false,
+            charOffset: nextJump && 'charOffset' in nextJump ? nextJump.charOffset : 0,
+            historyBack,
+            historyForward,
           };
-        }
+        }),
+      );
+    },
+    [],
+  );
+
+  const goBack = useCallback(() => {
+    const currentTab = tabsRef.current.find((tab) => tab.bookId === activeId);
+    if (!currentTab || currentTab.historyBack.length === 0) return;
+    const target = currentTab.historyBack[currentTab.historyBack.length - 1];
+    const point: HistoryPoint = {
+      spineIndex: currentTab.spineIndex,
+      charOffset: currentTab.charOffset,
+      scrollRatio: currentTab.scrollRatio,
+    };
+    setTabs((open) =>
+      open.map((tab) => {
+        if (tab.bookId !== currentTab.bookId || tab.historyBack.length === 0) return tab;
+        const nextForward = [...tab.historyForward, point];
         return {
           ...tab,
-          spineIndex,
-          page: 0,
-          pages: 1,
-          scrollRatio: 0,
-          pending: nextJump,
-          restored: false,
-          charOffset: nextJump && 'charOffset' in nextJump ? nextJump.charOffset : 0,
+          historyBack: tab.historyBack.slice(0, -1),
+          historyForward:
+            nextForward.length > HISTORY_LIMIT
+              ? nextForward.slice(nextForward.length - HISTORY_LIMIT)
+              : nextForward,
         };
       }),
     );
-  }, []);
+    const jump: Jump =
+      target.charOffset > 0
+        ? { charOffset: target.charOffset }
+        : target.scrollRatio > 0
+          ? { scrollRatio: target.scrollRatio }
+          : { charOffset: 0 };
+    goTo(currentTab.bookId, target.spineIndex, jump, { recordHistory: false });
+  }, [activeId, goTo]);
+
+  const goForward = useCallback(() => {
+    const currentTab = tabsRef.current.find((tab) => tab.bookId === activeId);
+    if (!currentTab || currentTab.historyForward.length === 0) return;
+    const target = currentTab.historyForward[currentTab.historyForward.length - 1];
+    const point: HistoryPoint = {
+      spineIndex: currentTab.spineIndex,
+      charOffset: currentTab.charOffset,
+      scrollRatio: currentTab.scrollRatio,
+    };
+    setTabs((open) =>
+      open.map((tab) => {
+        if (tab.bookId !== currentTab.bookId || tab.historyForward.length === 0) return tab;
+        const nextBack = [...tab.historyBack, point];
+        return {
+          ...tab,
+          historyBack:
+            nextBack.length > HISTORY_LIMIT
+              ? nextBack.slice(nextBack.length - HISTORY_LIMIT)
+              : nextBack,
+          historyForward: tab.historyForward.slice(0, -1),
+        };
+      }),
+    );
+    const jump: Jump =
+      target.charOffset > 0
+        ? { charOffset: target.charOffset }
+        : target.scrollRatio > 0
+          ? { scrollRatio: target.scrollRatio }
+          : { charOffset: 0 };
+    goTo(currentTab.bookId, target.spineIndex, jump, { recordHistory: false });
+  }, [activeId, goTo]);
 
   const stepChapter = useCallback(
     (direction: 'next' | 'prev') => {
@@ -402,11 +523,15 @@ export default function App() {
         // Non-Tauri / test runtime.
       }
 
-      const [savedSettings, workspace] = await Promise.all([
+      const [savedSettings, workspace, origin] = await Promise.all([
         ipc.getSettings().catch(() => DEFAULT_SETTINGS),
         ipc.getWorkspaceTabs().catch(() => null),
+        ipc.protocolOrigin().catch(() => ''),
       ]);
-      if (alive) setSettings(savedSettings);
+      if (alive) {
+        setSettings(savedSettings);
+        if (origin) setProtocolOrigin(origin);
+      }
       const restoredTabs: Tab[] = [];
       for (const saved of workspace?.tabs ?? []) {
         try {
@@ -425,6 +550,8 @@ export default function App() {
             overallPercent: detail.progress.overall_percent,
             pending: saved.char_offset > 0 ? { charOffset: saved.char_offset } : null,
             restored: false,
+            historyBack: [],
+            historyForward: [],
           });
         } catch {
           // File removed or moved away: drop silently.
@@ -598,15 +725,21 @@ export default function App() {
         case 'fullscreen':
           void toggleImmersive();
           break;
+        case 'nav-back':
+          goBack();
+          break;
+        case 'nav-forward':
+          goForward();
+          break;
       }
     },
-    [activeId, tabs, pickFile, closeTab, toggleBookmark, toggleImmersive],
+    [activeId, tabs, pickFile, closeTab, toggleBookmark, toggleImmersive, goBack, goForward],
   );
 
   useEffect(() => {
     const down = (event: KeyboardEvent) => {
       const control = event.ctrlKey || event.metaKey;
-      const action = !event.altKey ? shortcutFromKey(event.key, control, event.shiftKey) : null;
+      const action = shortcutFromKey(event.key, control, event.shiftKey, event.altKey);
       if (action) {
         event.preventDefault();
         runShortcut(action);
@@ -727,6 +860,7 @@ export default function App() {
             />
           ) : (
             <Library
+              protocolOrigin={protocolOrigin}
               onOpen={(id) => void openById(id)}
               onImport={() => void pickFile()}
               onRemoved={(removedId) => {
@@ -748,6 +882,8 @@ export default function App() {
         onLibrary={() => setView('library')}
         onPrevChapter={() => stepChapter('prev')}
         onNextChapter={() => stepChapter('next')}
+        onNavBack={goBack}
+        onNavForward={goForward}
       />
 
       {settingsOpen && (

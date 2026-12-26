@@ -139,7 +139,7 @@ impl Host {
                 commands::cmd_save_settings,
                 commands::cmd_get_workspace_tabs,
                 commands::cmd_save_workspace_tabs,
-                commands::cmd_read_book_cover,
+                commands::cmd_protocol_origin,
                 commands::cmd_export_annotations_markdown_to,
                 commands::cmd_take_launch_files,
             ])
@@ -676,14 +676,14 @@ fn the_commands_do_what_the_contract_says() {
     host.ok("cmd_save_workspace_tabs", json!({ "state": workspace }));
     assert_eq!(host.ok("cmd_get_workspace_tabs", json!({})), workspace);
 
-    // A cover returns both MIME type and bytes; `null` when the book declares none.
-    let cover = host.ok("cmd_read_book_cover", json!({ "bookId": book_id }));
-    assert_eq!(cover["mime_type"], "image/jpeg");
-    assert_eq!(cover["data"], json!(JPEG));
-    let plain = host.open(&host.files.join("plain.epub")).0;
+    // cmd_protocol_origin reports the platform origin without opening any book.
     assert_eq!(
-        host.ok("cmd_read_book_cover", json!({ "bookId": plain })),
-        Value::Null
+        host.ok("cmd_protocol_origin", json!({})),
+        json!(if cfg!(windows) {
+            "http://inkline.localhost"
+        } else {
+            "inkline://localhost"
+        })
     );
 
     // Failures come back typed, with a code and nothing else.
@@ -841,16 +841,84 @@ fn non_chapter_assets_with_hash_in_filename_and_svg_covers_are_served_correctly(
     assert_eq!(header(&response, "content-type"), "image/png");
     assert_eq!(response.body(), HASH_PNG);
 
-    // M4-07: SVG cover returns sanitized bytes together with `image/svg+xml`.
-    let cover = host.ok("cmd_read_book_cover", json!({ "bookId": book_id }));
-    assert_eq!(cover["mime_type"], "image/svg+xml");
-    let bytes: Vec<u8> = serde_json::from_value(cover["data"].clone()).unwrap();
-    let svg_text = String::from_utf8(bytes).unwrap();
+    // V2-04: `/cover/{book_id}` serves sanitized SVG cover with `image/svg+xml`, sandbox CSP
+    // and 24h cache.
+    let host_state = host.window.state::<state::AppState>();
+    let prefix = if cfg!(windows) {
+        "http://inkline.localhost"
+    } else {
+        "inkline://localhost"
+    };
+    let svg_cover = protocol::respond(
+        &host_state,
+        MAIN_WINDOW,
+        &format!("{prefix}/cover/{book_id}"),
+    );
+    assert_eq!(svg_cover.status(), 200);
+    assert_eq!(header(&svg_cover, "content-type"), "image/svg+xml");
+    assert_eq!(header(&svg_cover, "x-content-type-options"), "nosniff");
+    assert_eq!(
+        header(&svg_cover, "cache-control"),
+        "private, max-age=86400"
+    );
+    assert!(header(&svg_cover, "content-security-policy").contains("sandbox"));
+    let svg_text = text_of(&svg_cover);
     assert!(svg_text.contains("<rect"), "{svg_text}");
     assert!(
         !svg_text.contains("<script") && !svg_text.contains("onload"),
         "{svg_text}"
     );
+
+    // V2-04: all 5 `/cover/{book_id}` scenarios (JPEG 200 + cache, SVG above, no-cover 404,
+    // invalid id 400, non-main window 403).
+    let jpeg_path = host.write_book(
+        "jpeg_cover.epub",
+        EpubBuilder::epub3()
+            .title("JPEG Cover")
+            .chapter("c1", "text/ch1.xhtml", "<p>body</p>")
+            .item(
+                "cover",
+                "Images/cover.jpg",
+                "image/jpeg",
+                "cover-image",
+                JPEG,
+            ),
+    );
+    let (jpeg_id, _) = host.open(&jpeg_path);
+    let jpeg_res = protocol::respond(
+        &host_state,
+        MAIN_WINDOW,
+        &format!("{prefix}/cover/{jpeg_id}"),
+    );
+    assert_eq!(jpeg_res.status(), 200);
+    assert_eq!(header(&jpeg_res, "content-type"), "image/jpeg");
+    assert_eq!(header(&jpeg_res, "x-content-type-options"), "nosniff");
+    assert_eq!(header(&jpeg_res, "cache-control"), "private, max-age=86400");
+    assert!(header(&jpeg_res, "content-security-policy").contains("sandbox"));
+    assert_eq!(jpeg_res.body(), JPEG);
+
+    let no_cover_path = host.write_book("no_cover.epub", plain_book());
+    let (no_cover_id, _) = host.open(&no_cover_path);
+    let missing_res = protocol::respond(
+        &host_state,
+        MAIN_WINDOW,
+        &format!("{prefix}/cover/{no_cover_id}"),
+    );
+    assert_eq!(missing_res.status(), 404);
+
+    let bad_id_res = protocol::respond(
+        &host_state,
+        MAIN_WINDOW,
+        &format!("{prefix}/cover/not-a-sha256"),
+    );
+    assert_eq!(bad_id_res.status(), 400);
+
+    let other_window_res = protocol::respond(
+        &host_state,
+        "other-window",
+        &format!("{prefix}/cover/{jpeg_id}"),
+    );
+    assert_eq!(other_window_res.status(), 403);
 }
 
 #[test]
